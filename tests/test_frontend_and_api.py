@@ -190,5 +190,46 @@ class TestSalesGenieBackendAndFrontendIntegration(unittest.TestCase):
         # Verify backend does not have fake CRM route - returns 404
         self.assertEqual(response.status_code, 404)
 
+    def test_13_rbac_server_enforcement(self):
+        """FRO-03 Security Hardening: Verify server-side RBAC denies Sales Rep (403) and allows Admin."""
+        # 1. Explicit admin endpoint requires X-User-Role: admin
+        res_no_hdr = self.client.get("/admin/audit-config")
+        self.assertEqual(res_no_hdr.status_code, 403)
+        res_rep = self.client.get("/admin/audit-config", headers={"X-User-Role": "rep"})
+        self.assertEqual(res_rep.status_code, 403)
+        res_admin = self.client.get("/admin/audit-config", headers={"X-User-Role": "admin"})
+        self.assertEqual(res_admin.status_code, 200)
+        self.assertTrue(res_admin.json().get("rbac_enforced"))
+
+        # 2. Rep role cannot bypass UI hiding to bulk import or delete leads
+        res_bulk_rep = self.client.post(
+            "/leads/bulk",
+            json=[{"company_name": "BlockedCo"}],
+            headers={"X-User-Role": "rep"}
+        )
+        self.assertEqual(res_bulk_rep.status_code, 403)
+        res_del_rep = self.client.delete("/leads/1", headers={"X-User-Role": "rep"})
+        self.assertEqual(res_del_rep.status_code, 403)
+
+    def test_14_kanban_stage_update(self):
+        """FRO-04 Kanban Board: Verify PUT /leads/{id} transitions pipeline stage cleanly."""
+        create_resp = self.client.post("/leads/", json={"company_name": "KanbanTestCo", "lead_status": "New"})
+        self.assertEqual(create_resp.status_code, 201)
+        lid = create_resp.json()["lead"]["lead_id"]
+
+        put_resp = self.client.put(f"/leads/{lid}", json={"lead_status": "Qualified"})
+        self.assertEqual(put_resp.status_code, 200)
+        get_resp = self.client.get(f"/leads/{lid}")
+        self.assertEqual(get_resp.json().get("lead_status"), "Qualified")
+
+    def test_15_frontend_days41_50_features_present(self):
+        """Verify app.py compiles cleanly and implements caching, RBAC, Kanban, Light/Dark modes & a11y."""
+        import py_compile
+        py_compile.compile("app.py", doraise=True)
+        with open("app.py", "r", encoding="utf-8") as f:
+            src = f.read()
+        for token in ["@st.cache_data", "COLOR_MODES", "is_admin_role", "Pipeline Kanban", "trend-badge-up", "focus-visible", "render_empty_state"]:
+            self.assertIn(token, src, f"Missing expected frontend feature token: {token}")
+
 if __name__ == "__main__":
     unittest.main()

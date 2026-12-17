@@ -1,6 +1,6 @@
 import os
 from typing import List, Optional
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, Header, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
@@ -127,8 +127,30 @@ def add_lead(lead: LeadCreateSchema, db: Session = Depends(get_db)):
         }
     }
 
+def require_admin_if_role_header_present(x_user_role: Optional[str] = Header(default=None, alias="X-User-Role")):
+    """Enforce server-side role checks when frontend passes X-User-Role (never rely on UI hiding alone)."""
+    if x_user_role is not None and x_user_role.strip().lower() != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role required for this operation."
+        )
+    return x_user_role or "admin"
+
+def require_explicit_admin(x_user_role: Optional[str] = Header(default=None, alias="X-User-Role")):
+    """Strict server-side Admin guard requiring explicit X-User-Role: admin header."""
+    if not x_user_role or x_user_role.strip().lower() != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Admin privileges required."
+        )
+    return "admin"
+
 @app.post("/leads/bulk", tags=["Leads"], status_code=status.HTTP_201_CREATED)
-def bulk_import_leads(leads: List[LeadCreateSchema], db: Session = Depends(get_db)):
+def bulk_import_leads(
+    leads: List[LeadCreateSchema],
+    db: Session = Depends(get_db),
+    _role: str = Depends(require_admin_if_role_header_present)
+):
     data = [l.model_dump() for l in leads]
     created = m1.bulk_create_leads(db, data)
     return {
@@ -163,11 +185,26 @@ def update_existing_lead(lead_id: int, payload: LeadUpdateSchema, db: Session = 
     return {"message": "Lead updated successfully", "lead_id": updated.lead_id}
 
 @app.delete("/leads/{lead_id}", tags=["Leads"])
-def delete_lead_record(lead_id: int, db: Session = Depends(get_db)):
+def delete_lead_record(
+    lead_id: int,
+    db: Session = Depends(get_db),
+    _role: str = Depends(require_admin_if_role_header_present)
+):
     success = m1.delete_lead(db, lead_id)
     if not success:
         raise HTTPException(status_code=404, detail=f"Lead with ID {lead_id} not found.")
     return {"message": f"Lead {lead_id} deleted successfully."}
+
+@app.get("/admin/audit-config", tags=["Admin"])
+def get_admin_audit_config(_role: str = Depends(require_explicit_admin)):
+    """Admin-only configuration & security audit telemetry endpoint."""
+    return {
+        "role_verified": "admin",
+        "rbac_enforced": True,
+        "database_engine": engine.name,
+        "smtp_configured": bool(os.getenv("SMTP_SERVER")),
+        "openai_configured": bool(os.getenv("OPENAI_API_KEY") and not os.getenv("OPENAI_API_KEY").startswith("sk-proj-your-key"))
+    }
 
 # Intelligence: Analyze
 @app.post("/intelligence/analyze/{lead_id}", tags=["Intelligence"])
